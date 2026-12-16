@@ -1,0 +1,615 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wrexham AFC Squad 2021-26: Last man standing</title>
+<style>
+  :root { --bg:#ffffff; --ink:#1a1a1a; --sub:#666666; --border:#d9d9d9; --panel:#f5f5f5; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#191919; --ink:#efefef; --sub:#9c9c9c; --border:#3a3a3a; --panel:#242424; }
+  }
+  body { margin:0; background:var(--bg); color:var(--ink);
+         font-family: Inter, "Segoe UI", system-ui, -apple-system, sans-serif; }
+  main { max-width:1200px; margin:0 auto; padding:16px; }
+  .controls { display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin:0 0 10px; }
+  button, select { font:inherit; font-size:14px; color:var(--ink); background:var(--panel);
+                   border:1px solid var(--border); border-radius:8px; padding:6px 12px; cursor:pointer; }
+  input[type=range] { flex:1; min-width:160px; }
+  #status { font-size:13px; color:var(--sub); }
+  #stage { position:relative; }
+  canvas { display:block; width:100%; height:auto; }
+  #tip { position:absolute; left:0; top:0; visibility:hidden; pointer-events:none; width:250px;
+         background:var(--panel); border:1px solid var(--border); border-radius:8px;
+         padding:10px 12px; font-size:13px; line-height:1.5; }
+  #tip .h { display:flex; align-items:center; gap:6px; font-weight:600; font-size:14px; margin-bottom:2px; }
+  #tip .sw { width:10px; height:10px; border-radius:2px; flex:none; }
+  #tip .l { color:var(--sub); }
+</style>
+</head>
+<body>
+<main>
+  <div class="controls">
+    <button id="play">Pause</button>
+    <button id="restart">Restart</button>
+    <input id="scrub" type="range" step="0.001" aria-label="Timeline position">
+    <select id="speed" aria-label="Speed">
+      <option value="0.25">Slow</option>
+      <option value="0.45" selected>Normal</option>
+      <option value="0.9">Fast</option>
+    </select>
+     <span id="status"></span>
+  </div>
+  <div id="stage">
+    <canvas id="cv" role="img" aria-label="Animated storyline of Wrexham AFC squad players from the February 2021 takeover to the close of the summer 2026 window. Max Cleworth, in gold at the centre, is the only player present throughout.">
+      Wrexham AFC squad 2021 to 2026. Of 22 players at takeover, only Max Cleworth remains.
+    </canvas>
+    <div id="tip"></div>
+  </div>
+</main>
+
+<script>
+/* =====================================================================
+   ===================================================================== */
+const SETTINGS = {
+  title:    "Wrexham AFC Squad 2021-26: Last man standing",
+  subtitle: "Max Cleworth is now the only Wrexham player who's been there longer than Rob and Ryan.",
+  credit:   "Sources: Wikipedia season pages, wrexhamafc.co.uk, BBC Sport, Transfermarkt. Players out on loan count as squad members; fringe academy players omitted.",
+
+  takeoverDate:      "2021-02",      // start of the animation
+  windowClosesDate:  "2026-09-01",   // last real data point
+  settleYears:       0.24,           // extra time after the window closes so the names settle
+  fadeOutAt:         "2027-08-01",   // where the final squad's lines fade out (2027-28 season start)
+  fadeLengthYears:   0.35,           // how long that fade is
+
+  startHoldSeconds:  3,              // pause on the takeover squad before playing (on the page)
+  pixelsPerYear:     260,            // horizontal zoom of the timeline
+  highlightPlayer:   "Max Cleworth",
+
+  openingCaption: "February 2021: {n} inherited players.",
+  closingCaption: { from: "2026-01-15", text: "January 2026: Max Cleworth is last man standing." },
+
+  // Marker lines drawn on the timeline (in addition to the season starts).
+  markers: [
+    { date: "2023-04-22", label: "Promoted" },
+    { date: "2024-04-13", label: "Promoted" },
+    { date: "2025-04-26", label: "Promoted" },
+  ],
+  // Division shown in the header, from each date onwards.
+  divisions: [
+    { from: "2020-08-01", name: "National League" },
+    { from: "2023-08-01", name: "League Two" },
+    { from: "2024-08-01", name: "League One" },
+    { from: "2025-08-01", name: "Championship" },
+  ],
+  // Legend text: first entry is the takeover squad, then one per season of signing.
+  legend: ["At the takeover", "2021–22 · National League", "2022–23 · National League",
+           "2023–24 · League Two", "2024–25 · League One", "2025–26 · Championship",
+           "2026–27 · Championship"],
+  // Line colours: first is the takeover squad (gold), then one per season of signing.
+  colours: {
+    light: ["#f2a600", "#00b894", "#6a4ce2", "#008a17", "#257de0", "#ee7fac", "#ec4647"],
+    dark:  ["#e0a00a", "#00a888", "#9887ef", "#0aac23", "#338ced", "#e24d8b", "#eb6263"],
+  },
+
+  video: {
+    width: 1920,          // output width in pixels; height follows the layout
+    fps: 60,
+    speed: 0.45,          // years of timeline per second
+    startHoldSeconds: 4.5,
+    endHoldSeconds: 3,
+    theme: "dark",        // "dark" or "light"
+    bitrate: 12000000,
+  },
+};
+
+/* =====================================================================
+   2. PLAYERS: one row per spell at the club
+   pos:    GK, DEF, MID or FWD
+   joined: "takeover" for players already there in Feb 2021, otherwise "YYYY-MM" or "YYYY-MM-DD"
+   left:   "still" if at the club at the window close, otherwise "YYYY-MM" or "YYYY-MM-DD"
+   Dates in June, July or August show as "Summer YYYY"; January dates as "January YYYY".
+   A player with two spells gets two rows with the same name.
+   ===================================================================== */
+const PLAYERS = [
+  // ---- At the takeover (February 2021) ----
+  { name:"Max Cleworth",       pos:"DEF", joined:"takeover", from:"came through the Wrexham academy (pro 2020)", left:"still",   to:"signed to 2029" },
+  { name:"Rob Lainton",        pos:"GK",  joined:"takeover", from:"2018 from Port Vale",              left:"2024-07", to:"released" },
+  { name:"Christian Dibble",   pos:"GK",  joined:"takeover", from:"2017 from Nuneaton",               left:"2023-01", to:"to Kidderminster Harriers" },
+  { name:"Shaun Pearson",      pos:"DEF", joined:"takeover", from:"2017 from Grimsby Town",           left:"2021-07", to:"to Grimsby Town" },
+  { name:"Fiacre Kelleher",    pos:"DEF", joined:"takeover", from:"Sep 2020 from Macclesfield",       left:"2021-07", to:"to Bradford City" },
+  { name:"Theo Vassell",       pos:"DEF", joined:"takeover", from:"Aug 2020 from Macclesfield",       left:"2021-07", to:"released (later Salford City)" },
+  { name:"Jamie Reckord",      pos:"DEF", joined:"takeover", from:"Aug 2020 from Solihull Moors",     left:"2022-01", to:"to Boreham Wood" },
+  { name:"Tyler French",       pos:"DEF", joined:"takeover", from:"Feb 2021 from Bradford City",      left:"2022-07", to:"to Dundee" },
+  { name:"Reece Hall-Johnson", pos:"DEF", joined:"takeover", from:"2020 from Northampton Town",       left:"2023-07", to:"to Barnet" },
+  { name:"James Horsfield",    pos:"DEF", joined:"takeover", from:"Sep 2020 from Scunthorpe United",  left:"2021-07", to:"to Chester" },
+  { name:"Luke Young",         pos:"MID", joined:"takeover", from:"2018 from Torquay United",         left:"2024-07", to:"to Cheltenham Town" },
+  { name:"Paul Rutherford",    pos:"MID", joined:"takeover", from:"2016 from Southport",              left:"2021-07", to:"to Bala Town" },
+  { name:"Mark Carrington",    pos:"MID", joined:"takeover", from:"2013 from Bury",                   left:"2021-07", to:"to Kidderminster Harriers" },
+  { name:"Jay Harris",         pos:"MID", joined:"takeover", from:"2020 from Macclesfield",           left:"2021-07", to:"to Warrington Town" },
+  { name:"Jordan Davies",      pos:"MID", joined:"takeover", from:"rejoined Aug 2020 from Brighton",         left:"2025-07", to:"to Fleetwood Town" },
+  { name:"Devonte Redmond",    pos:"MID", joined:"takeover", from:"2019 from Salford City",           left:"2022-07", to:"released (later Gulf United)" },
+  { name:"Elliott Durrell",    pos:"MID", joined:"takeover", from:"Aug 2020 from Altrincham",         left:"2021-04", to:"released (later AFC Telford)" },
+  { name:"Bobby Grant",        pos:"MID", joined:"takeover", from:"(on loan at Oldham at the takeover)",     left:"2021-07", to:"to Radcliffe" },
+  { name:"Jake Bickerstaff",   pos:"FWD", joined:"takeover", from:"came through the Wrexham academy",        left:"2026-01", to:"to Cheltenham Town (loan made permanent)" },
+  { name:"Dior Angus",         pos:"FWD", joined:"takeover", from:"Feb 2021 from Barrow",             left:"2022-09", to:"to Harrogate Town" },
+  { name:"Jordan Ponticelli",  pos:"FWD", joined:"takeover", from:"2020 from Coventry City",          left:"2022-07", to:"to King's Lynn Town" },
+  { name:"Kwame Thomas",       pos:"FWD", joined:"takeover", from:"2020 from Burton Albion",          left:"2022-07", to:"to Sutton United" },
+
+  // ---- 2020-21 (after the takeover) and 2021-22 ----
+  { name:"Keanu Marsh-Brown",  pos:"MID", joined:"2021-04", from:"from Gloucester City",   left:"2021-07", to:"East Riffa (Bahrain)" },
+  { name:"Gold Omotayo",       pos:"FWD", joined:"2021-04", from:"from Gloucester City",   left:"2021-07", to:"King's Lynn Town" },
+  { name:"Paul Mullin",        pos:"FWD", joined:"2021-07", from:"from Cambridge United",  left:"2026-07", to:"to Rotherham United" },
+  { name:"Ben Tozer",          pos:"DEF", joined:"2021-07", from:"from Cheltenham Town",   left:"2024-07", to:"to Forest Green Rovers" },
+  { name:"Aaron Hayden",       pos:"DEF", joined:"2021-07", from:"from Carlisle United",   left:"2024-07", to:"to Carlisle United" },
+  { name:"Jake Hyde",          pos:"FWD", joined:"2021-07", from:"from FC Halifax Town",   left:"2023-07", to:"to Yeovil Town" },
+  { name:"Harry Lennon",       pos:"DEF", joined:"2021-07", from:"from Southend United",   left:"2023-07", to:"retired" },
+  { name:"Bryce Hosannah",     pos:"DEF", joined:"2021-07", from:"from Leeds United",      left:"2024-02", to:"to AFC Fylde" },
+  { name:"Liam McAlinden",     pos:"FWD", joined:"2021-07", from:"from Morecambe",         left:"2024-02", to:"to Scunthorpe United" },
+  { name:"James Jones",        pos:"MID", joined:"2021-07", from:"from Lincoln City",      left:"2025-01", to:"to Burton Albion" },
+  { name:"Shaun Brisley",      pos:"DEF", joined:"2021-07", from:"from Port Vale",         left:"2022-07", to:"to Buxton" },
+  { name:"David Jones",        pos:"MID", joined:"2021-08", from:"free agent",             left:"2022-07", to:"retired" },
+  { name:"Callum McFadzean",   pos:"DEF", joined:"2022-01", from:"from Crewe Alexandra",   left:"2024-07", to:"released" },
+  { name:"Ollie Palmer",       pos:"FWD", joined:"2022-01", from:"from AFC Wimbledon",     left:"2025-07", to:"to Swindon Town" },
+  { name:"Tom O'Connor",       pos:"MID", joined:"2022-01", from:"from Burton Albion",     left:"2026-07", to:"to Peterborough United" },
+  { name:"Lee Camp",           pos:"GK",  joined:"2022-03", from:"free agent",             left:"2022-07", to:"retired" },
+
+  // ---- 2022-23 ----
+  { name:"Elliot Lee",         pos:"MID", joined:"2022-07", from:"from Luton Town",        left:"2026-09-01", to:"contract ended by mutual consent" },
+  { name:"Sam Dalby",          pos:"FWD", joined:"2022-07", from:"from Southend United",   left:"2025-07", to:"to Bolton Wanderers" },
+  { name:"Jacob Mendy",        pos:"DEF", joined:"2022-07", from:"from Boreham Wood",      left:"2026-01", to:"to Peterborough United (loan made permanent)" },
+  { name:"Anthony Forde",      pos:"MID", joined:"2022-07", from:"from Oxford United",     left:"2025-02", to:"to Burton Albion" },
+  { name:"Mark Howard",        pos:"GK",  joined:"2022-07", from:"from Carlisle United",   left:"2025-07", to:"to Salford City" },
+  { name:"Jordan Tunnicliffe", pos:"DEF", joined:"2022-07", from:"from Crawley Town",      left:"2024-07", to:"to Solihull Moors" },
+  { name:"Rory Watson",        pos:"GK",  joined:"2022-08", from:"from Scunthorpe United", left:"2023-07", to:"to Doncaster Rovers" },
+  { name:"Andy Cannon",        pos:"MID", joined:"2022-12", from:"from Hull City",         left:"2026-07", to:"to Fleetwood Town" },
+  { name:"Eoghan O'Connell",   pos:"DEF", joined:"2023-01", from:"from Charlton Athletic", left:"2025-07", to:"released (later Barnsley)" },
+  { name:"Ryan Barnett",       pos:"DEF", joined:"2023-02", from:"from Solihull Moors",    left:"still",   to:"on loan at MK Dons" },
+  { name:"Ben Foster",         pos:"GK",  joined:"2023-03", from:"free agent",             left:"2023-08", to:"retired" },
+  { name:"Billy Waters",       pos:"FWD", joined:"2023-03", from:"from Barrow",            left:"2025-01", to:"to Oldham Athletic" },
+
+  // ---- 2023-24 (League Two) ----
+  { name:"James McClean",      pos:"DEF", joined:"2023-07", from:"from Wigan Athletic",    left:"2025-07", to:"released (later Derry City)" },
+  { name:"Will Boyle",         pos:"DEF", joined:"2023-07", from:"from Huddersfield Town", left:"2025-07", to:"to Shrewsbury Town" },
+  { name:"Luke McNicholas",    pos:"GK",  joined:"2023-08", from:"on loan from Sligo Rovers (permanent Jan 2024)", left:"2025-07", to:"to Forest Green Rovers" },
+  { name:"George Evans",       pos:"MID", joined:"2023-09", from:"from Millwall",          left:"2025-07", to:"to Burton Albion" },
+  { name:"Arthur Okonkwo",     pos:"GK",  joined:"2023-09", from:"on loan from Arsenal (permanent 2024)", left:"still", to:"on loan at Charlton Athletic" },
+  { name:"Steven Fletcher",    pos:"FWD", joined:"2023-09", from:"free agent",             left:"2025-07", to:"retired" },
+  { name:"Jack Marriott",      pos:"FWD", joined:"2024-02", from:"from Fleetwood Town",    left:"2025-08", to:"to Reading" },
+  { name:"Luke Bolton",        pos:"MID", joined:"2024-02", from:"from Salford City",      left:"2025-07", to:"to Mansfield Town" },
+
+  // ---- 2024-25 (League One) ----
+  { name:"Seb Revan",          pos:"DEF", joined:"2024-07", from:"from Aston Villa",        left:"still", to:"" },
+  { name:"Callum Burton",      pos:"GK",  joined:"2024-07", from:"from Plymouth Argyle",    left:"still", to:"" },
+  { name:"Lewis Brunt",        pos:"DEF", joined:"2024-07", from:"from Leicester City",     left:"2026-08", to:"to Bolton Wanderers" },
+  { name:"George Dobson",      pos:"MID", joined:"2024-07", from:"from Charlton Athletic",  left:"still", to:"" },
+  { name:"Ollie Rathbone",     pos:"MID", joined:"2024-07", from:"from Rotherham United",   left:"still", to:"" },
+  { name:"Dan Scarr",          pos:"DEF", joined:"2024-08", from:"from Plymouth Argyle",    left:"2026-09-01", to:"to Salford City" },
+  { name:"Mo Faal",            pos:"FWD", joined:"2024-08", from:"from West Bromwich Albion", left:"still", to:"on loan at Port Vale" },
+  { name:"Josh Adam",          pos:"MID", joined:"2024-09", from:"from Manchester City",    left:"2025-07", to:"to Dynamo České Budějovice" },
+  { name:"Matty James",        pos:"MID", joined:"2024-10", from:"free agent (ex-Bristol City)", left:"still", to:"" },
+  { name:"Jón Daði Böðvarsson", pos:"FWD", joined:"2024-10", from:"free agent (ex-Bolton)", left:"2025-01", to:"to Burton Albion" },
+  { name:"Ryan Longman",       pos:"MID", joined:"2025-01", from:"from Hull City",          left:"still", to:"" },
+  { name:"Sam Smith",          pos:"FWD", joined:"2025-01", from:"from Reading",            left:"still", to:"" },
+  { name:"Jay Rodríguez",      pos:"FWD", joined:"2025-01", from:"from Burnley",            left:"2026-06", to:"released" },
+
+  // ---- 2025-26 (Championship) ----
+  { name:"Kieffer Moore",      pos:"FWD", joined:"2025-07", from:"from Sheffield United",   left:"still", to:"" },
+  { name:"Nathan Broadhead",   pos:"FWD", joined:"2025-07", from:"from Ipswich Town",       left:"still", to:"" },
+  { name:"Ben Sheaf",          pos:"MID", joined:"2025-07", from:"from Coventry City",      left:"still", to:"" },
+  { name:"Callum Doyle",       pos:"DEF", joined:"2025-07", from:"from Manchester City",    left:"still", to:"" },
+  { name:"Dominic Hyam",       pos:"DEF", joined:"2025-07", from:"from Blackburn Rovers",   left:"still", to:"" },
+  { name:"Liberato Cacace",    pos:"DEF", joined:"2025-07", from:"from Empoli",             left:"still", to:"" },
+  { name:"Conor Coady",        pos:"DEF", joined:"2025-07", from:"from Leicester City",     left:"2026-08-31", to:"contract ended by mutual consent" },
+  { name:"George Thomason",    pos:"MID", joined:"2025-07", from:"from Bolton Wanderers",   left:"still", to:"" },
+  { name:"Ryan Hardie",        pos:"FWD", joined:"2025-07", from:"from Plymouth Argyle",    left:"still", to:"on loan at Bolton Wanderers" },
+  { name:"Danny Ward",         pos:"GK",  joined:"2025-07", from:"from Leicester City",     left:"still", to:"" },
+  { name:"Josh Windass",       pos:"MID", joined:"2025-07", from:"from Sheffield Wednesday", left:"still", to:"" },
+  { name:"Lewis O'Brien",      pos:"MID", joined:"2025-07", from:"from Nottingham Forest",  left:"still", to:"" },
+  { name:"Issa Kaboré",        pos:"DEF", joined:"2025-09", from:"on loan from Manchester City", left:"2026-05", to:"loan ended" },
+  { name:"Zak Vyner",          pos:"DEF", joined:"2026-01", from:"from Bristol City",       left:"still", to:"" },
+  { name:"Davis Keillor-Dunn", pos:"FWD", joined:"2026-01", from:"from Barnsley",           left:"still", to:"on loan at Sheffield Wednesday" },
+  { name:"Bailey Cadamarteri", pos:"FWD", joined:"2026-01", from:"from Sheffield Wednesday", left:"still", to:"" },
+
+  // ---- 2026-27 (Championship) ----
+  { name:"Jacques Ekomié",     pos:"DEF", joined:"2026-07", from:"from Angers",             left:"still", to:"" },
+  { name:"Joe Worrall",        pos:"DEF", joined:"2026-07", from:"from Burnley",            left:"still", to:"" },
+  { name:"Callum O'Hare",      pos:"MID", joined:"2026-07", from:"from Sheffield United",   left:"still", to:"" },
+  { name:"Danny Imray",        pos:"DEF", joined:"2026-07", from:"from Crystal Palace",     left:"still", to:"" },
+  { name:"Ben Whiteman",       pos:"MID", joined:"2026-07", from:"from Preston North End",  left:"still", to:"" },
+  { name:"Anthony Patterson",  pos:"GK",  joined:"2026-08", from:"from Sunderland",         left:"still", to:"" },
+  { name:"Issa Kaboré",        pos:"DEF", joined:"2026-08", from:"signed permanently from Manchester City", left:"still", to:"" },
+];
+
+/* =====================================================================
+   3. ENGINE: you shouldn't need to edit below here
+   ===================================================================== */
+const C = SETTINGS;
+const FONT = 'Inter, "Segoe UI", system-ui, -apple-system, sans-serif';
+const MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+
+function parseDate(s) {
+  const m = /^(\d{4})-(\d{2})(?:-(\d{2}))?$/.exec(s);
+  if (!m) throw new Error("Bad date (use YYYY-MM or YYYY-MM-DD): " + s);
+  const y = +m[1], mo = +m[2], d = m[3] ? +m[3] : 15;
+  return y + (Date.UTC(y, mo - 1, d) - Date.UTC(y, 0, 1)) / 86400000 / 365.25;
+}
+function describeDate(s) {
+  const m = /^(\d{4})-(\d{2})(?:-(\d{2}))?$/.exec(s);
+  const y = m[1], mo = +m[2];
+  if (m[3] && !(mo >= 6 && mo <= 8)) return (+m[3]) + " " + MONTHS[mo - 1] + " " + y;
+  if (mo >= 6 && mo <= 8) return "Summer " + y;
+  if (mo === 1) return "January " + y;
+  return MONTHS[mo - 1] + " " + y;
+}
+const seasonStartYear = t => { const y = Math.floor(t); return (t - y) >= 0.4955 ? y : y - 1; };
+
+const T0 = parseDate(C.takeoverDate), T1 = parseDate(C.windowClosesDate);
+const END = T1 + C.settleYears, FADE_END = parseDate(C.fadeOutAt), FADE_LEN = C.fadeLengthYears;
+const BASE_SEASON = seasonStartYear(T0);
+const NCOL = C.colours.light.length;
+
+/* ---------- stints ---------- */
+const S = PLAYERS.map(p => {
+  const orig = p.joined === "takeover", held = p.left === "still";
+  const a = orig ? T0 : parseDate(p.joined), b = held ? END : parseDate(p.left);
+  if (b <= a) console.warn("Player leaves before joining:", p.name);
+  return { n: p.name, g: p.pos, a, b, held, orig, fr: p.from, to: p.to || "",
+           joinedRaw: p.joined, leftRaw: p.left, c: p.name === C.highlightPlayer };
+});
+const firstStint = {};
+S.forEach(s => { if (!firstStint[s.n] || s.a < firstStint[s.n].a) firstStint[s.n] = s; });
+S.forEach(s => {
+  const f = firstStint[s.n];
+  s.k = f.orig ? 0 : Math.max(1, Math.min(NCOL - 1, seasonStartYear(f.a) - BASE_SEASON));
+});
+const ORIG = Object.values(firstStint).filter(s => s.orig).length;
+
+/* Fixed side (above or below the highlighted player), alternating within each season group */
+const side = {};
+for (let c = 0; c < NCOL; c++) {
+  const names = [...new Set(S.filter(s => s.k === c && !s.c).map(s => s.n))]
+    .sort((x, y) => firstStint[x].a - firstStint[y].a || x.localeCompare(y));
+  names.forEach((n, i) => { side[n] = i % 2 ? 1 : -1; });
+}
+S.forEach(s => { s.sd = s.c ? 0 : side[s.n]; });
+
+/* ---------- vertical positions over time ---------- */
+const ROW = 17, GAP = 8, E = 20, L = 0.7, PPY = C.pixelsPerYear, DT = 0.01;
+const K = Math.round((END - T0) / DT);
+const inSquad = (s, t) => s.a <= t + 1e-9 && (s.held || t < s.b - 1e-9);
+S.forEach(s => { s.raw = new Float64Array(K + 1).fill(NaN); });
+const hl = S.find(s => s.c);
+for (let k = 0; k <= K; k++) {
+  const t = T0 + k * DT, m = S.filter(s => inSquad(s, t) && !s.c);
+  [-1, 1].forEach(sd => {
+    const list = m.filter(s => s.sd === sd).sort((x, y) => x.k - y.k || x.a - y.a || x.n.localeCompare(y.n));
+    let o = 0, pk = 0;
+    list.forEach(s => { o += ROW + (s.k !== pk ? GAP : 0); pk = s.k; s.raw[k] = sd * o; });
+  });
+  if (hl) hl.raw[k] = 0;
+}
+function box(a, w) {
+  const r = new Float64Array(a.length).fill(NaN);
+  for (let k = 0; k < a.length; k++) {
+    if (isNaN(a[k])) continue;
+    let sum = 0, n = 0;
+    for (let j = Math.max(0, k - w); j <= Math.min(a.length - 1, k + w); j++) if (!isNaN(a[j])) { sum += a[j]; n++; }
+    r[k] = sum / n;
+  }
+  return r;
+}
+let mnY = 0, mxY = 0;
+S.forEach(s => {
+  s.y = box(box(s.raw, 8), 8); s.k0 = -1;
+  for (let k = 0; k <= K; k++) if (!isNaN(s.y[k])) {
+    if (s.k0 < 0) s.k0 = k; s.k1 = k;
+    mnY = Math.min(mnY, s.y[k]); mxY = Math.max(mxY, s.y[k]);
+  }
+});
+const smooth = x => { x = Math.max(0, Math.min(1, x)); return x * x * (3 - 2 * x); };
+function ys(s, t) {
+  if (s.k0 < 0) return 0;
+  let k = Math.max(s.k0, Math.min(s.k1, (t - T0) / DT));
+  const i = Math.floor(k), j = Math.min(s.k1, i + 1), f = k - i;
+  return s.y[i] * (1 - f) + s.y[j] * f;
+}
+function pos(s, t) {
+  let y, al = 1;
+  if (t < s.a) {
+    const y0 = ys(s, s.a);
+    if (s.orig) { y = y0; al = Math.max(0, 1 - (T0 - t) / 0.5); }
+    else { const f = smooth((s.a - t) / L); y = y0 + s.sd * E * f; al = 1 - 0.92 * f; }
+  } else if (t > s.b) {
+    const y0 = ys(s, s.b);
+    if (s.held) { y = y0; al = 1 - smooth((t - (FADE_END - FADE_LEN)) / FADE_LEN); }
+    else { const f = smooth((t - s.b) / L); y = y0 + s.sd * E * f; al = 1 - 0.92 * f; }
+  } else y = ys(s, t);
+  return [y, al];
+}
+
+/* ---------- themes ---------- */
+function makeTheme(dark) {
+  const hex = dark ? C.colours.dark : C.colours.light;
+  const rgb = h => { h = h.replace("#", ""); return [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16)); };
+  return {
+    dark, bg: dark ? "#191919" : "#ffffff", ink: dark ? "#efefef" : "#1a1a1a",
+    sub: dark ? "#9c9c9c" : "#666666", grid: dark ? "#303030" : "#e7e7e7",
+    col: hex.map(h => rgb(h).join(",")),
+    txt: hex.map((h, i) => {
+      if (i === 0) return dark ? "#FAC775" : "#854F0B";
+      const c = rgb(h), m = dark ? c.map(v => Math.round(v + (255 - v) * 0.2)) : c.map(v => Math.round(v * 0.72));
+      return "rgb(" + m.join(",") + ")";
+    }),
+  };
+}
+const THEMES = { light: makeTheme(false), dark: makeTheme(true) };
+
+/* ---------- layout (logical units; the canvas scales to fit) ---------- */
+const LW = 1200;
+const mctx = document.createElement("canvas").getContext("2d");
+function wrapText(text, font, maxW) {
+  mctx.font = font; const words = text.split(" "), lines = []; let line = "";
+  words.forEach(w => { const t = line ? line + " " + w : w; if (mctx.measureText(t).width > maxW && line) { lines.push(line); line = w; } else line = t; });
+  if (line) lines.push(line); return lines;
+}
+mctx.font = "600 15px " + FONT;
+let widest = mctx.measureText(C.highlightPlayer).width;
+mctx.font = "15px " + FONT;
+S.forEach(s => { widest = Math.max(widest, mctx.measureText(s.n).width); });
+const HALF = Math.ceil(widest / 2) + 8;
+const PAD = 24;
+const subLines = wrapText(C.subtitle, "16px " + FONT, LW - 2 * PAD);
+const creditLines = wrapText(C.credit, "12px " + FONT, LW - 2 * PAD);
+const Y_TITLE = 40, Y_SUB = 70, Y_STATS = Y_SUB + subLines.length * 22 + 22, Y_LEGEND = Y_STATS + 32;
+const CHART_TOP = Y_LEGEND + 22, TOP = CHART_TOP + 56;
+const CY = TOP + E + 14 - mnY, CHART_BOTTOM = CY + mxY + E + 14;
+const Y_CAPTION = CHART_BOTTOM + 34, Y_CREDIT = Y_CAPTION + 32;
+const LH = Math.ceil(Y_CREDIT + creditLines.length * 16 + 12);
+
+const SEASONS = [[T0, BASE_SEASON]];
+for (let y = BASE_SEASON + 1; parseDate(y + "-08-01") < FADE_END; y++) SEASONS.push([parseDate(y + "-08-01"), y]);
+const seasonLabel = y => y + "–" + String(y + 1).slice(2);
+const MARKS = [[T0, "Takeover"], ...C.markers.map(m => [parseDate(m.date), m.label]), [T1, "Window closes"]];
+const DIVS = C.divisions.map(d => [parseDate(d.from), d.name]);
+const division = t => { let n = DIVS[0][1]; DIVS.forEach(([f, name]) => { if (t >= f) n = name; }); return n; };
+const CLOSING_FROM = parseDate(C.closingCaption.from);
+const fmtNow = t => { const y = Math.floor(t); return MONTHS[Math.min(11, Math.floor((t - y) * 12 + 1e-6))] + " " + y; };
+
+/* ---------- drawing ---------- */
+function bounds(now) {
+  const cx = LW / 2;
+  return { cx, tL: now - (cx - HALF) / PPY - 1, tR: now + (LW - cx - HALF) / PPY };
+}
+function visRange(s, now, tL, tR) {
+  let lo = Math.max(tL, s.orig ? T0 - 0.6 : s.a - L - 0.05);
+  let hi = Math.min(tR, s.held ? FADE_END : s.b + L + 0.05);
+  if (!s.held && now >= s.b) hi = Math.min(hi, now);
+  if (now < s.a) lo = Math.max(lo, now);
+  return [lo, hi];
+}
+function drawFrame(ctx, now, th, hov) {
+  const { cx, tL, tR } = bounds(now);
+  const X = t => t >= now ? cx + HALF + (t - now) * PPY : cx - HALF + (t - now) * PPY;
+  ctx.fillStyle = th.bg; ctx.fillRect(0, 0, LW, LH);
+
+  // Title, subtitle
+  ctx.textAlign = "left"; ctx.textBaseline = "alphabetic";
+  ctx.fillStyle = th.ink; ctx.font = "600 28px " + FONT; ctx.fillText(C.title, PAD, Y_TITLE);
+  ctx.fillStyle = th.sub; ctx.font = "16px " + FONT;
+  subLines.forEach((l, i) => ctx.fillText(l, PAD, Y_SUB + i * 22));
+
+  // Squad count and stats
+  let n = 0, og = 0;
+  S.forEach(s => { if (inSquad(s, now) && !(now >= s.b && !s.held)) { n++; if (s.k === 0) og++; } });
+  const dateTxt = now > T1 ? describeDate(C.windowClosesDate) : fmtNow(now);
+  const divTxt = now > T1 ? division(T1) + " · window closed" : division(now);
+  ctx.fillStyle = th.ink; ctx.font = "600 26px " + FONT; ctx.fillText(dateTxt, PAD, Y_STATS);
+  let x = PAD + Math.max(150, ctx.measureText(dateTxt).width + 20);
+  ctx.font = "17px " + FONT; ctx.fillStyle = th.sub;
+  [divTxt, "Squad: " + n, "Originals left: " + og + " of " + ORIG].forEach(t => { ctx.fillText(t, x, Y_STATS); x += ctx.measureText(t).width + 28; });
+
+  // Legend
+  ctx.font = "14px " + FONT; x = PAD; let ly = Y_LEGEND;
+  C.legend.forEach((lab, i) => {
+    const w = 22 + ctx.measureText(lab).width + 20;
+    if (x + w > LW - PAD) { x = PAD; ly += 20; }
+    ctx.fillStyle = "rgb(" + th.col[i] + ")"; ctx.fillRect(x, ly - 7, 16, 5);
+    ctx.fillStyle = th.sub; ctx.fillText(lab, x + 22, ly); x += w;
+  });
+
+  // Season titles and gridlines
+  SEASONS.forEach(([t, y]) => {
+    if (t < tL || t > tR) return;
+    const xx = X(t), ci = Math.max(0, Math.min(NCOL - 1, y - BASE_SEASON));
+    ctx.strokeStyle = th.grid; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(xx, CHART_TOP + 4); ctx.lineTo(xx, CHART_BOTTOM); ctx.stroke();
+    ctx.font = "600 18px " + FONT; ctx.textAlign = "left"; ctx.fillStyle = th.txt[ci];
+    ctx.fillText(seasonLabel(y), xx + 6, CHART_TOP + 22);
+  });
+  ctx.font = "12px " + FONT; ctx.textAlign = "center";
+  MARKS.forEach(([t, lab]) => {
+    if (t < tL || t > tR) return;
+    const xx = X(t);
+    ctx.strokeStyle = th.sub; ctx.setLineDash([6, 4]); ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(xx, TOP - 8); ctx.lineTo(xx, CHART_BOTTOM); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle = th.sub; ctx.fillText(lab, xx, TOP - 14);
+  });
+
+  // Player lines (highlighted player and hovered player drawn last)
+  const order = S.filter(s => s.k !== 0 && s.n !== hov)
+    .concat(S.filter(s => s.k === 0 && !s.c && s.n !== hov))
+    .concat(S.filter(s => s.c && s.n !== hov))
+    .concat(S.filter(s => s.n === hov));
+  order.forEach(s => {
+    const [lo, hi] = visRange(s, now, tL, tR); if (lo >= hi) return;
+    const isH = s.n === hov;
+    const pts = [];
+    for (let t = lo; t < hi; t += 0.01) { const [y, a] = pos(s, t); pts.push([X(t), CY + y, a, t]); }
+    const [ye, ae] = pos(s, hi); pts.push([X(hi), CY + ye, ae, hi]);
+    const base = s.c ? 1 : (s.k === 0 ? 0.6 : 0.85);
+    const alpha = isH ? 1 : base * (hov ? 0.3 : 1);
+    ctx.lineWidth = (s.c ? 5 : (s.k === 0 ? 2.2 : 1.9)) + (isH ? 2 : 0); ctx.lineCap = "round"; ctx.lineJoin = "round";
+    for (let i = 0; i < pts.length - 1; i += 3) {
+      const j = Math.min(pts.length - 1, i + 3);
+      if (pts[i][3] < now && pts[j][3] > now) continue;
+      const a = pts[i][2]; if (a <= 0.01) continue;
+      ctx.strokeStyle = "rgba(" + th.col[s.k] + "," + Math.min(1, alpha * a).toFixed(3) + ")";
+      ctx.beginPath(); ctx.moveTo(pts[i][0], pts[i][1]);
+      for (let q = i + 1; q <= j; q++) ctx.lineTo(pts[q][0], pts[q][1]);
+      ctx.stroke();
+    }
+  });
+
+  // Squad column
+  ctx.fillStyle = th.bg; ctx.fillRect(cx - HALF, TOP - 4, HALF * 2, CHART_BOTTOM - TOP + 4);
+  ctx.strokeStyle = th.grid; ctx.lineWidth = 1; ctx.strokeRect(cx - HALF + 0.5, TOP - 3.5, HALF * 2 - 1, CHART_BOTTOM - TOP + 3);
+  ctx.textBaseline = "middle"; ctx.textAlign = "center";
+  S.forEach(s => {
+    if (now < s.a || (!s.held && now >= s.b)) return;
+    const al = Math.min(s.orig ? 1 : smooth((now - s.a) / 0.04), s.held ? 1 : smooth((s.b - now) / 0.04));
+    ctx.globalAlpha = Math.max(0.15, al) * (hov && s.n !== hov ? 0.45 : 1);
+    ctx.font = (s.c || s.n === hov ? "600 15px " : "15px ") + FONT; ctx.fillStyle = th.txt[s.k];
+    ctx.fillText(s.n, cx, CY + ys(s, now)); ctx.globalAlpha = 1;
+  });
+  ctx.fillStyle = "rgb(" + th.col[0] + ")";
+  ctx.fillRect(cx - HALF, CY - 1.5, 4, 3); ctx.fillRect(cx + HALF - 4, CY - 1.5, 4, 3);
+
+  // Caption and credit
+  ctx.textBaseline = "alphabetic"; ctx.textAlign = "left";
+  const cap = now <= T0 + 0.005 ? C.openingCaption.replace("{n}", ORIG) : now >= CLOSING_FROM ? C.closingCaption.text : "";
+  ctx.fillStyle = th.ink; ctx.font = "17px " + FONT; ctx.fillText(cap, PAD, Y_CAPTION);
+  ctx.fillStyle = th.sub; ctx.font = "12px " + FONT;
+  creditLines.forEach((l, i) => ctx.fillText(l, PAD, Y_CREDIT + i * 16));
+}
+
+/* ---------- page canvas, playback and hover ---------- */
+const cv = document.getElementById("cv"), ctx = cv.getContext("2d"), tip = document.getElementById("tip");
+const playBtn = document.getElementById("play"), scrub = document.getElementById("scrub"), statusEl = document.getElementById("status");
+const dpr = Math.max(1, window.devicePixelRatio || 1);
+cv.width = Math.round(LW * dpr); cv.height = Math.round(LH * dpr);
+const mq = matchMedia("(prefers-color-scheme: dark)");
+let pageTheme = mq.matches ? THEMES.dark : THEMES.light;
+mq.addEventListener("change", e => { pageTheme = e.matches ? THEMES.dark : THEMES.light; });
+scrub.min = T0; scrub.max = END;
+
+let now = T0, playing = true, speed = 0.45, holdUntil = null, last = null, mx = null, my = null, exporting = false;
+
+function hitTest() {
+  if (mx === null) return null;
+  const { cx, tL, tR } = bounds(now);
+  if (mx >= cx - HALF && mx <= cx + HALF) {
+    let best = null, bd = ROW / 2;
+    S.forEach(s => { if (now < s.a || (!s.held && now >= s.b)) return; const d = Math.abs(CY + ys(s, now) - my); if (d < bd) { bd = d; best = s.n; } });
+    return best;
+  }
+  const t = mx > cx + HALF ? now + (mx - cx - HALF) / PPY : now + (mx - (cx - HALF)) / PPY;
+  let best = null, bd = 7;
+  S.forEach(s => {
+    const [lo, hi] = visRange(s, now, tL, tR); if (t < lo || t > hi) return;
+    const [y, a] = pos(s, t); if (a < 0.08) return;
+    const d = Math.abs(CY + y - my); if (d < bd) { bd = d; best = s.n; }
+  });
+  return best;
+}
+const POS = { GK: "Goalkeeper", DEF: "Defender", MID: "Midfielder", FWD: "Forward" };
+function showTip(hov) {
+  if (!hov) { tip.style.visibility = "hidden"; return; }
+  const spells = S.filter(s => s.n === hov), k = spells[0].k;
+  tip.textContent = "";
+  const h = document.createElement("div"); h.className = "h";
+  const sw = document.createElement("span"); sw.className = "sw"; sw.style.background = "rgb(" + pageTheme.col[k] + ")";
+  h.append(sw, document.createTextNode(hov)); tip.append(h);
+  const row = (label, text) => {
+    const d = document.createElement("div");
+    if (label) { const l = document.createElement("span"); l.className = "l"; l.textContent = label + " "; d.append(l); }
+    d.append(document.createTextNode(text)); tip.append(d);
+  };
+  row("", POS[spells[0].g] + " · " + C.legend[k]);
+  spells.forEach(s => {
+    row("Joined:", (s.orig ? "before the takeover, " : describeDate(s.joinedRaw) + ", ") + s.fr);
+    if (s.held) row("Status:", "still at the club" + (s.to ? " · " + s.to : ""));
+    else row("Left:", describeDate(s.leftRaw) + ", " + s.to);
+  });
+  const r = cv.getBoundingClientRect(), k2 = r.width / LW;
+  tip.style.visibility = "visible";
+  const tw = tip.offsetWidth, tht = tip.offsetHeight;
+  let px = mx * k2 + 14, py = my * k2 + 14;
+  if (px + tw > r.width) px = mx * k2 - 14 - tw;
+  if (py + tht > r.height) py = Math.max(0, my * k2 - 14 - tht);
+  tip.style.left = Math.max(0, px) + "px"; tip.style.top = py + "px";
+}
+cv.addEventListener("pointermove", e => { const r = cv.getBoundingClientRect(); mx = (e.clientX - r.left) * LW / r.width; my = (e.clientY - r.top) * LW / r.width; });
+cv.addEventListener("pointerleave", () => { mx = my = null; });
+
+function setPlayLabel() { playBtn.textContent = playing ? "Pause" : "Play"; }
+playBtn.onclick = () => { if (!playing && now >= END) { now = T0; holdUntil = null; } playing = !playing; setPlayLabel(); };
+document.getElementById("restart").onclick = () => { now = T0; playing = true; holdUntil = null; setPlayLabel(); };
+scrub.oninput = e => { now = parseFloat(e.target.value); playing = false; holdUntil = 0; setPlayLabel(); };
+document.getElementById("speed").onchange = e => { speed = parseFloat(e.target.value); };
+
+function tick(ts) {
+  if (holdUntil === null) holdUntil = ts + C.startHoldSeconds * 1000;
+  if (!exporting && last !== null && playing && ts >= holdUntil) {
+    now += (ts - last) / 1000 * speed;
+    if (now >= END) { now = END; playing = false; setPlayLabel(); }
+  }
+  last = ts;
+  const hov = exporting ? null : hitTest();
+  cv.style.cursor = hov ? "pointer" : "default";
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  drawFrame(ctx, now, pageTheme, hov);
+  showTip(hov);
+  scrub.value = now;
+  requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+
+/* ---------- video export (records in real time; keep the tab visible) ---------- */
+document.getElementById("export").onclick = () => {
+  if (exporting) return;
+  if (!window.MediaRecorder || !HTMLCanvasElement.prototype.captureStream) {
+    statusEl.textContent = "Video export needs a recent Chrome, Edge or Firefox."; return;
+  }
+  const V = C.video, sc = V.width / LW;
+  const c = document.createElement("canvas");
+  c.width = Math.round(LW * sc / 2) * 2; c.height = Math.round(LH * sc / 2) * 2;
+  const vctx = c.getContext("2d"); vctx.setTransform(c.width / LW, 0, 0, c.width / LW, 0, 0);
+  const types = ["video/mp4;codecs=avc1.640033", "video/mp4;codecs=avc1.640028", "video/mp4", "video/webm;codecs=vp9", "video/webm"];
+  const mime = types.find(t => MediaRecorder.isTypeSupported(t)) || "";
+  const th = THEMES[V.theme] || THEMES.dark;
+  drawFrame(vctx, T0, th, null);
+  const rec = new MediaRecorder(c.captureStream(V.fps), mime ? { mimeType: mime, videoBitsPerSecond: V.bitrate } : { videoBitsPerSecond: V.bitrate });
+  const chunks = [];
+  rec.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+  rec.onstop = () => {
+    const type = rec.mimeType || mime || "video/webm";
+    const blob = new Blob(chunks, { type });
+    exporting = false;
+    if (!blob.size) {
+      statusEl.textContent = "Recording came out empty. Keep this tab in front and try again (or set SETTINGS.video.width to 1280).";
+      return;
+    }
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "wrexham-squad-flow." + (type.includes("mp4") ? "mp4" : "webm");
+    document.body.append(a); a.click(); a.remove();
+    statusEl.textContent = "Saved " + a.download + " (" + c.width + "×" + c.height + ", " + (blob.size / 1048576).toFixed(1) + " MB).";
+  };
+  rec.onerror = e => { statusEl.textContent = "Recording failed: " + (e.error ? e.error.message : "unknown error"); exporting = false; };
+  exporting = true; playing = false; setPlayLabel();
+  const total = V.startHoldSeconds + (END - T0) / V.speed + V.endHoldSeconds;
+  rec.start(250);
+  const start = performance.now();
+  const step = ts => {
+    const el = Math.max(0, (ts - start) / 1000);
+    const t = el < V.startHoldSeconds ? T0 : Math.min(END, T0 + (el - V.startHoldSeconds) * V.speed);
+    drawFrame(vctx, t, th, null);
+    statusEl.textContent = "Recording… " + Math.min(100, Math.round(el / total * 100)) + "% (keep this tab visible)";
+    if (el < total) requestAnimationFrame(step); else rec.stop();
+  };
+  requestAnimationFrame(step);
+};
+</script>
+</body>
+</html>
